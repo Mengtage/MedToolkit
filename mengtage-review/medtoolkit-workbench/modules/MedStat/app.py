@@ -113,7 +113,7 @@ def add_security_headers(response):
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdn.plot.ly; "
         "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-        "img-src 'self' data: https://cdn.jsdelivr.net https://*.githubusercontent.com; "
+        "img-src 'self' data: blob: https://cdn.jsdelivr.net https://*.githubusercontent.com; "
         "font-src 'self' https://cdn.jsdelivr.net; "
         "connect-src 'self' https://cdn.jsdelivr.net;"
     )

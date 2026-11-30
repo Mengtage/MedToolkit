@@ -2813,7 +2813,9 @@
                 const chartDiv = document.createElement('div');
                 chartDiv.className = 'mb-4';
                 chartDiv.id = `distChart-${index}`;
-                chartDiv.querySelector('h6').textContent=chartData.title;
+                const title = document.createElement('h6');
+                title.textContent = chartData.title;
+                chartDiv.appendChild(title);
                 chartsDiv.appendChild(chartDiv);
                 Plotly.newPlot(`distChart-${index}`, chartData.data, chartData.layout);
             });
@@ -2939,8 +2941,13 @@
             document.getElementById('miRegressionResult').textContent = '插补结果已更新，请重新选择并运行合并模型';
             if(data.engine==='r_mice')document.getElementById('miRegressionResult').textContent='R插补已完成，可选择连续数值字段，逐份拟合R线性回归并合并。';
             document.getElementById('miceStatBefore').textContent = data.before_missing;
-            document.getElementById('imputationResultNote').textContent=(data.excluded_columns||[]).length ? '未参与插补并原样保留：'+data.excluded_columns.join('、')+'。'+data.remaining_missing_note : '';
-            if(data.engine==='r_mice')document.getElementById('imputationResultNote').textContent += ' R mice '+data.r_diagnostics.mice+'；'+data.validation_note+'。诊断与mids对象包含在导出全部ZIP中。';
+            // Long name lists show a count with examples; the full list sits behind an explicit disclosure.
+            const excluded = data.excluded_columns || [];
+            const excludedLead = document.createElement('span');
+            excludedLead.textContent = excluded.length ? `未参与插补并原样保留 ${excluded.length} 列（${excluded.slice(0, 5).join('、')}${excluded.length > 5 ? ' …' : ''}）。` + data.remaining_missing_note : '';
+            const miceTail = document.createElement('span');
+            if (data.engine === 'r_mice') miceTail.textContent = ' R mice ' + data.r_diagnostics.mice + '；' + data.validation_note + '。诊断与mids对象包含在导出全部ZIP中。';
+            showListSummary(document.getElementById('imputationResultNote'), excludedLead, excluded, miceTail);
             document.getElementById('miceStatAfter').textContent = data.after_missing;
             document.getElementById('miceStatDatasets').textContent = data.m;
             
@@ -3002,7 +3009,24 @@
         }
 
         function renderTableoneOverrides() {
-            document.getElementById('tableoneOverrideStatus').textContent = Object.entries(tableoneOverrides).map(([name,v]) => `${name}：${v.summary === 'mean_sd' ? '均值(SD)' : '中位数[IQR]'}，${v.numeric_method === 'mean' ? '均值比较' : '秩比较'}`).join('；') || '所有变量使用默认设置';
+            const overrides = Object.entries(tableoneOverrides).map(([name,v]) => `${name}：${v.summary === 'mean_sd' ? '均值(SD)' : '中位数[IQR]'}，${v.numeric_method === 'mean' ? '均值比较' : '秩比较'}`);
+            const overrideLead = document.createElement('span');
+            overrideLead.textContent = overrides.length ? `已为 ${overrides.length} 个变量单独设置汇总方式：${overrides.slice(0, 3).join('；')}${overrides.length > 3 ? ' …' : ''}` : '所有变量使用默认设置';
+            showListSummary(document.getElementById('tableoneOverrideStatus'), overrideLead, overrides);
+        }
+        function showListSummary(host, lead, items, tail) {
+            host.replaceChildren(lead);
+            if (items.length) {
+                const details = document.createElement('details');
+                const toggle = document.createElement('summary');
+                toggle.textContent = `查看全部 ${items.length} 项`;
+                const list = document.createElement('div');
+                list.style.cssText = 'max-height:200px;overflow:auto';
+                items.forEach(text => { const line = document.createElement('div'); line.textContent = text; list.append(line); });
+                details.append(toggle, list);
+                host.append(details);
+            }
+            if (tail) host.append(tail);
         }
         function selectTableoneMatches() {
             const terms = (document.getElementById('tableoneOverrideTargetsSearch')?.value || '').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
