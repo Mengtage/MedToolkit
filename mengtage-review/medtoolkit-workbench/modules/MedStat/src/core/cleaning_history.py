@@ -6,7 +6,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from .result_store import atomic_json
 
-FILES = ('data.pkl', 'variable_types.json', 'result_missing_policy.json', 'result_repair_rules.json')
+FILES = ('data.pkl', 'variable_types.json', 'result_missing_policy.json', 'result_repair_rules.json', 'result_excluded_columns.json')
 
 def checkpoint(folder, label):
     root = Path(folder)

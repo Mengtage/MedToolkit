@@ -218,12 +218,40 @@ def load_analysis_data(session_id, columns=None):
     if columns is not None:
         if not isinstance(columns, list) or not columns or any(not isinstance(c, str) or c not in df for c in columns):
             raise ValueError('分析变量不存在或选择为空')
+        from src.core.cleaning_workflow import load_excluded
+        excluded = [c for c in columns if c in load_excluded(get_session_dir(session_id))]
+        if excluded:
+            raise ValueError('、'.join(excluded) + '：已在清洗页标记为排除；如需分析请先到清洗页取消排除')
         columns = list(dict.fromkeys(columns))
         df = df[columns].copy()
         types = {c: types.get(c, 'text') for c in columns}
     df, notes = prepare_analysis(df, types)
     g.analysis_notes = notes
     return df, types
+
+
+def workflow_context(session_id):
+    """Effective analysis copy plus the rules and import audit behind it."""
+    from src.core import result_store
+    from src.core.data_repair import repair
+    from src.core.cleaning_workflow import load_excluded, load_ui_state
+    folder = get_session_dir(session_id)
+    df, types = load_data(session_id)
+    if df is None: raise ValueError('数据加载失败')
+    metadata = {}
+    path = os.path.join(folder, 'import_metadata.json')
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as source: metadata = json.load(source)
+    meta = {}
+    path = os.path.join(folder, 'meta.json')
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as source: meta = json.load(source)
+    rules = load_result(session_id, 'repair_rules') or {}
+    _, changes = repair(pd.read_pickle(os.path.join(folder, 'data.pkl')), rules)
+    return dict(folder=folder, df=df, types=types, metadata=metadata, meta=meta, rules=rules,
+                policy=load_result(session_id, 'missing_policy') or {},
+                excluded=load_excluded(folder), ui_state=load_ui_state(folder), changes=changes,
+                revision=result_store.revision(folder))
 
 
 def load_regression_data(session_id, specification):
@@ -838,6 +866,188 @@ def missing_policy():
         return jsonify(success=True, applied=action == 'apply', changes=changes, policy=policy, preview_token=token)
     except Exception as error:
         return analysis_error(error)
+
+
+@app.route('/api/quality-overview', methods=['GET'])
+def quality_overview():
+    from src.core.cleaning_workflow import build_overview
+    from src.core.cleaning_history import entries
+    try:
+        sid = session.get('id')
+        if not sid: raise ValueError('没有上传数据')
+        context = workflow_context(sid)
+        overview = build_overview(context['df'], context['types'], context['metadata'], context['changes'],
+                                  context['policy'], context['excluded'], context['ui_state'],
+                                  versions=len(entries(context['folder'])))
+        metadata, normalization = context['metadata'], context['metadata'].get('text_missing_normalization', {})
+        overview['source'] = dict(filename=context['meta'].get('filename'), format=metadata.get('format'),
+                                  sheet=metadata.get('selected_sheet'), sheet_names=metadata.get('sheet_names', []),
+                                  rows=len(context['df']), columns=len(context['df'].columns),
+                                  header_note=metadata.get('header_note'), missing_policy=metadata.get('missing_policy'),
+                                  default_codes=normalization.get('default_codes', []),
+                                  converted_counts=normalization.get('converted_counts', {}),
+                                  source_sha256=metadata.get('source_sha256'))
+        overview['rules'] = context['rules']
+        overview['excluded'] = context['excluded']
+        return jsonify(success=True, **overview)
+    except Exception as error:
+        return analysis_error(error)
+
+
+@app.route('/api/analysis-readiness', methods=['POST'])
+def analysis_readiness():
+    """Same blocking conditions as the analysis endpoints, checked before running."""
+    from src.core.cleaning_workflow import readiness
+    try:
+        sid = session.get('id')
+        if not sid: raise ValueError('没有上传数据')
+        context = workflow_context(sid)
+        columns = (request.get_json(silent=True) or {}).get('columns')
+        if columns is None:  # "everything" means everything still in play; excluded columns are a saved decision
+            columns = [c for c in context['df'].columns if c not in context['excluded']]
+        if not isinstance(columns, list) or any(not isinstance(c, str) or c not in context['df'] for c in columns):
+            raise ValueError('分析变量不存在或选择为空')
+        return jsonify(success=True, **readiness(context['df'], context['types'], columns, context['excluded']),
+                       excluded_count=len(context['excluded']))
+    except Exception as error:
+        return analysis_error(error)
+
+
+@app.route('/api/excel-pending', methods=['POST'])
+def excel_pending():
+    """Resolve Excel-pending cells on the analysis copy: preview, then confirm."""
+    import hashlib
+    from src.core import result_store
+    from src.core.cleaning_history import transaction
+    from src.core.cleaning_workflow import (excel_pending_cells, load_excluded, save_excluded, record_decision,
+                                            CATEGORIES)
+    from src.core.data_repair import EXCEL_PENDING_RULES
+    labels = {'missing': 'Excel待处理→设为缺失', 'value': 'Excel待处理→指定值',
+              'exclude': '排除变量', 'unexclude': '取消排除变量'}
+    try:
+        sid = session.get('id')
+        if not sid: raise ValueError('没有上传数据')
+        folder = get_session_dir(sid)
+        context = workflow_context(sid)
+        body = request.get_json(silent=True) or {}
+        action, resolution = body.get('action', 'preview'), body.get('resolution')
+        columns, value, note = body.get('columns'), body.get('value'), body.get('note')
+        if action not in ('preview', 'apply'): raise ValueError('未知操作')
+        if resolution not in labels: raise ValueError('请选择处理动作')
+        if not isinstance(columns, list) or not columns or any(c not in context['df'] for c in columns):
+            raise ValueError('请选择存在的变量')
+        columns = list(dict.fromkeys(columns))
+        if note is not None and not isinstance(note, str): raise ValueError('备注必须是文本')
+        cells = {c: excel_pending_cells(context['df'], c, context['metadata']) for c in columns}
+        cells = {c: v for c, v in cells.items() if v}
+        if resolution in ('missing', 'value'):
+            if not cells: raise ValueError('所选列没有 Excel 待处理单元格')
+            after = '（缺失）' if resolution == 'missing' else value
+            if resolution == 'value' and (type(value) not in (str, int, float, bool)
+                                          or (isinstance(value, float) and not np.isfinite(value))):
+                raise ValueError('请填写指定值（文本、数值），不能为空')
+        else:
+            after = None
+        encoded = json.dumps(dict(resolution=resolution, columns=columns, value=value, cells=cells),
+                             sort_keys=True, ensure_ascii=False, default=str)
+        token = hashlib.sha256((context['revision'] + encoded).encode()).hexdigest()
+        # Resolved cells change what the column looks like; propose the dictionary type in the same preview.
+        type_changes = {}
+        if resolution in ('missing', 'value'):
+            from src.core.data_repair import repair
+            from src.core.variable_types import VariableTypeDetector
+            from src.analysis.quality_control import MissingDataAnalyzer
+            rules = dict(context['rules'])
+            for col in cells:
+                steps = rules.get(col, [])
+                steps = [steps] if isinstance(steps, str) else list(steps)
+                rule = {'kind': EXCEL_PENDING_RULES[0] if resolution == 'missing' else EXCEL_PENDING_RULES[1]}
+                if resolution == 'value': rule['value'] = value
+                rules[col] = steps + [rule]
+            repaired, _ = repair(pd.read_pickle(os.path.join(folder, 'data.pkl')), rules)
+            for col in cells:
+                normalized = MissingDataAnalyzer(repaired[[col]], context['policy']).normalized_data()[[col]]
+                if normalized[col].dtype == object:  # same dtype recovery the importer performs after missing tokens are removed
+                    try: normalized[col] = pd.to_numeric(normalized[col], errors='raise')
+                    except (TypeError, ValueError): pass
+                suggested = VariableTypeDetector(normalized).get_types()[col]
+                current = context['types'].get(col, 'text')
+                if suggested != current and current in ('text', 'categorical') and suggested.startswith('numeric'):
+                    type_changes[col] = dict(current=current, suggested=suggested)
+        if action == 'apply':
+            if body.get('preview_token') != token: raise ValueError('数据或规则已变化，请重新预览后确认')
+            label = labels[resolution] + ('：' + note.strip() if note and note.strip() else '')
+            with transaction(folder, label):
+                if resolution in ('missing', 'value'):
+                    save_result(sid, 'repair_rules', rules)
+                    if type_changes:
+                        types = dict(context['types']); types.update({c: t['suggested'] for c, t in type_changes.items()})
+                        result_store.atomic_json(os.path.join(folder, 'variable_types.json'), types)
+                elif resolution == 'exclude':
+                    save_excluded(folder, set(context['excluded']) | set(columns))
+                else:
+                    save_excluded(folder, set(context['excluded']) - set(columns))
+            record_decision(folder, CATEGORIES['excel_pending'][0] if resolution in ('missing', 'value') else 'dictionary',
+                            label, columns, note,
+                            [dict(variable=c, row=x['row'], before=x['current'], after=after) for c, v in cells.items() for x in v[:50]])
+        return jsonify(success=True, applied=action == 'apply', preview_token=token, resolution=resolution,
+                       cells=cells, after=after, label=labels[resolution], type_changes=type_changes)
+    except Exception as error:
+        return analysis_error(error)
+
+
+@app.route('/api/workflow-state', methods=['POST'])
+def workflow_state():
+    """Step confirmations are interface state; they never change data or the analysis revision."""
+    from datetime import datetime, timezone
+    from src.core.cleaning_workflow import load_ui_state, save_ui_state, record_decision, STEP_BY_KEY
+    try:
+        sid = session.get('id')
+        if not sid: raise ValueError('没有上传数据')
+        body = request.get_json(silent=True) or {}
+        step = body.get('step')
+        if step not in STEP_BY_KEY: raise ValueError('未知步骤')
+        if type(body.get('confirmed')) is not bool: raise ValueError('请明确确认或取消确认')
+        folder = get_session_dir(sid)
+        state = load_ui_state(folder)
+        confirmed = state.get('confirmed', {})
+        if body['confirmed']:
+            confirmed[step] = datetime.now(timezone.utc).isoformat()
+        else:
+            confirmed.pop(step, None)
+        state['confirmed'] = confirmed
+        save_ui_state(folder, state)
+        record_decision(folder, step, '确认完成' if body['confirmed'] else '取消确认', [], body.get('note'))
+        return jsonify(success=True, confirmed=confirmed)
+    except Exception as error:
+        return analysis_error(error)
+
+
+@app.route('/api/dictionary-template', methods=['POST'])
+def dictionary_template():
+    """Project dictionary template: preview suggestions only; applying goes through the normal endpoints."""
+    from src.core.cleaning_workflow import template_suggestions
+    from src.analysis.quality_control import MissingDataAnalyzer
+    try:
+        sid = session.get('id')
+        if not sid: raise ValueError('没有上传数据')
+        context = workflow_context(sid)
+        template = (request.get_json(silent=True) or {}).get('template')
+        suggestions = template_suggestions(template, context['df'], context['types'], context['policy'],
+                                           list(MissingDataAnalyzer.DEFAULT_TEXT_CODES))
+        return jsonify(success=True, applied=False, **suggestions)
+    except Exception as error:
+        return analysis_error(error)
+
+
+@app.route('/api/cleaning-decisions', methods=['GET'])
+def cleaning_decisions():
+    from src.core.cleaning_workflow import decisions
+    sid = session.get('id')
+    if not sid: return jsonify(error='没有上传数据'), 400
+    entries = decisions(get_session_dir(sid))
+    return jsonify(success=True, decisions=entries,
+                   exported_at=pd.Timestamp.now(tz='UTC').isoformat())
 
 
 @app.route('/api/missing-analysis', methods=['POST'])

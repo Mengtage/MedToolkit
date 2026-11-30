@@ -482,6 +482,9 @@
         .type-datetime { background: linear-gradient(135deg, #FAF5FF 0%, #F3E8FF 100%); color: #7C3AED; }
         .type-boolean { background: linear-gradient(135deg, #FCE7F3 0%, #FBCFE8 100%); color: #DB2777; }
         .type-text { background: linear-gradient(135deg, #F3F4F6 0%, #E5E7EB 100%); color: #4B5563; }
+        .type-text_keep { background: linear-gradient(135deg, #F0F9FF 0%, #E0F2FE 100%); color: #0369A1; }
+        .wf-scroll { max-height: 320px; overflow: auto; }
+        .wf-step { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 
         .chart-container {
             min-height: 280px;
@@ -947,6 +950,7 @@
 
         <main class="main-content">
             <div id="analysisStateBanner" class="alert alert-warning" hidden role="status" aria-live="polite"></div>
+            <div id="cleaningHelpBanner" class="alert alert-danger" hidden role="alert"></div>
             <button class="btn btn-sm btn-outline-secondary mb-2" onclick="refreshAnalysisState()">检查结果状态</button>
             <div id="panel-upload" class="analysis-panel">
                 <div class="card fade-in">
@@ -1061,7 +1065,7 @@
                         
                         <div class="mb-4 d-flex flex-wrap gap-3 align-items-center">
                             <input id="typeSearch" class="form-control" style="max-width:220px" placeholder="按变量名筛选" oninput="filterTypeRows()">
-                            <select id="typeFilter" class="form-select" style="max-width:200px" onchange="filterTypeRows()"><option value="">全部类型</option><option value="review">待确认：离散编码/文本/空列</option><option value="numeric_continuous">连续数值</option><option value="numeric_discrete">离散数值</option><option value="categorical">分类</option><option value="text">文本</option></select>
+                            <select id="typeFilter" class="form-select" style="max-width:200px" onchange="filterTypeRows()"><option value="">全部类型</option><option value="review">待确认：离散编码/文本/空列</option><option value="numeric_continuous">连续数值</option><option value="numeric_discrete">离散数值</option><option value="categorical">分类</option><option value="text">文本</option><option value="text_keep">按文本保留</option></select>
                             <span id="typeFilterCount"></span>
                             <button class="btn btn-sm btn-outline-secondary" onclick="exportTypeSchema()">导出类型字典</button>
                             <label class="btn btn-sm btn-outline-secondary">导入类型字典<input id="typeSchemaFile" type="file" accept=".json" hidden onchange="importTypeSchema(this.files[0])"></label>
@@ -1076,6 +1080,7 @@
                                 <option value="datetime">日期时间型</option>
                                 <option value="boolean">布尔型</option>
                                 <option value="text">文本型</option>
+                                <option value="text_keep">按文本保留</option>
                             </select>
                             <button class="btn btn-sm btn-success" onclick="batchUpdateTypes()">批量修改</button>
                             <div class="ms-auto d-flex gap-2">
@@ -1117,11 +1122,48 @@
             </div>
 
             <div id="panel-runs" class="analysis-panel" style="display:none"><div class="card"><div class="card-header">分析运行历史</div><div class="card-body"><button class="btn btn-outline-primary" onclick="loadRunHistory()">刷新运行列表</button><div id="runHistoryList" class="my-2"></div><div id="runHistoryDetail"></div><div id="runHistoryStatus" role="status" style="white-space:pre-wrap"></div></div></div></div>
-            <div id="panel-cleaning" class="analysis-panel" style="display:none">                <div class="card mb-3"><div class="card-body">
-                    <h5>手动清洗</h5><div class="d-flex flex-wrap gap-2 mb-2"><button class="btn btn-sm btn-outline-secondary" onclick="exportCleaningPlan()">导出已保存规则</button><label class="btn btn-sm btn-outline-secondary">导入规则并预览<input id="cleaningPlanFile" type="file" accept=".json" hidden onchange="previewCleaningPlan(this.files[0])"></label><button id="applyCleaningPlan" class="btn btn-sm btn-primary" disabled onclick="applyCleaningPlan()">应用已预览的导入规则</button></div><details id="cleaningMappingEditor" hidden><summary>手动指定字段对应</summary><p>逐列选择当前字段或跳过。对应到的字段规则会被替换，未对应字段保持原规则。</p><div id="cleaningMappingRows"></div><label><input id="cleaningMappingConfirm" type="checkbox">我已核对字段含义和单位</label><button class="btn btn-sm btn-outline-primary" onclick="previewMappedCleaningPlan()">预览指定的字段对应</button></details><div id="cleaningPlanStatus" role="status" style="white-space:pre-wrap"></div><details><summary>已保存的清洗版本</summary><button class="btn btn-sm btn-outline-secondary" onclick="loadCleaningHistory()">刷新版本列表</button><div id="cleaningHistory"></div></details><h6>按列设置缺失码</h6>
-                    <p>仅对所选变量追加规则；“无”、不适用、-999 等由你按字段含义指定。原始数据不改动。</p>
-                    <button class="btn btn-outline-secondary" onclick="loadMissingPolicyEditor()">加载变量与当前规则</button>
-                    <input id="missingPolicySearch" class="form-control my-2" placeholder="输入变量名检索" oninput="filterMissingPolicyColumns()">
+            <div id="panel-cleaning" class="analysis-panel" style="display:none">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 p-2 border rounded bg-light">
+                    <div><span class="fw-bold" id="wfDataset">未加载数据</span> <span class="text-muted small" id="wfDatasetDetail"></span></div>
+                    <div id="wfStatusBar" class="small text-end" role="status"></div>
+                </div>
+                <div class="row g-3">
+                    <div class="col-lg-3">
+                        <div class="list-group" id="wfSteps" role="tablist" aria-label="清洗步骤"></div>
+                        <div class="form-text mt-2">步骤可来回切换，不强制顺序。原始数据只读，所有修正只作用于分析副本，可撤销；备注一律选填。</div>
+                    </div>
+                    <div class="col-lg-9">
+                        <div class="card h-100"><div class="card-body">
+                            <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
+                                <div><h5 class="mb-1" id="wfStepTitle"></h5><p class="text-muted mb-0" id="wfStepHelp"></p></div>
+                                <button class="btn btn-sm btn-outline-success text-nowrap" id="wfConfirmStep" type="button">标记本步已完成</button>
+                            </div>
+                            <div id="wfStepBody"></div>
+                        </div></div>
+                    </div>
+                </div>
+
+                <!-- 既有控件按步骤归位；函数沿用原有 ID -->
+                <div id="wfLegacyNormalize" hidden class="border-top pt-3 mt-3">
+                    <h6 class="mt-2">批量修正分析副本</h6>
+                    <p class="small text-muted mb-2">先在上方选择变量。每列按顺序追加规则；可撤销最后一步或清空本列步骤。不会修改上传文件。数值转换不会把日期解释成时间戳。</p>
+                    <select id="repairRule" class="form-select" onchange="repairPreview=null;toggleRepairParameters()">
+                        <option value="trim">去除文本首尾空白</option>
+                        <option value="numeric">严格转为数值（存在异常则阻止应用）</option>
+                        <option value="mapping">明确编码映射</option><option value="structural">标记结构性不适用</option><option value="date">按格式解析日期时间</option><option value="time">按格式解析纯时间</option><option value="undo">撤销所选列最后一步</option>
+                        <option value="reset">撤销所选列修正规则</option>
+                    </select>
+                    <div id="repairStructuralFields" hidden class="my-2"><label>不适用编码<input id="repairStructuralCode" class="form-control"></label><select id="repairStructuralType" class="form-select"><option value="text">文本编码</option><option value="number">数值编码</option></select><p class="small">仅标记所选列中与编码完全一致的单元格。与普通缺失分别统计，保留原值，可撤销。当前模型尚不支持按单元格限制适用范围，含此标记的列不能参与MICE；不会自动删行或填补。</p></div>
+                    <div id="repairMappingFields" hidden class="my-2"><label>原编码<input id="repairMapFrom" class="form-control"></label><select id="repairMapFromType" class="form-select"><option value="text">原编码为文本</option><option value="number">原编码为数值</option></select><label>新编码<input id="repairMapTo" class="form-control"></label><select id="repairMapToType" class="form-select"><option value="text">新编码为文本</option><option value="number">新编码为数值</option></select></div>
+                    <div id="repairFormatFields" hidden><label>输入日期/时间的格式<input id="repairParameter" class="form-control" placeholder="例如 %Y-%m-%d 或 %H:%M" aria-label="清洗规则参数"></label></div>
+                    <button class="btn btn-outline-primary mt-2" onclick="editDataRepair('preview')">预览修正</button>
+                    <button class="btn btn-primary mt-2" onclick="editDataRepair('apply')">应用已预览修正</button>
+                    <pre id="repairStatus" style="white-space:pre-wrap" aria-live="polite"></pre>
+                </div>
+                <div id="wfLegacyMissing" hidden class="border-top pt-3 mt-3">
+                    <h6 class="mt-2">按列设置缺失码</h6>
+                    <p class="small text-muted mb-2">仅对所选变量追加规则；“无”、不适用、-999 等由你按字段含义指定。原始数据不改动。</p>
+                    <input id="missingPolicySearch" class="form-control mb-2" style="max-width:280px" placeholder="输入变量名检索" oninput="filterMissingPolicyColumns()">
                     <div id="missingPolicyColumns" style="max-height:180px;overflow:auto"></div>
                     <button class="btn btn-sm btn-outline-secondary" onclick="selectVisibleMissingColumns(true)">选中检索结果</button>
                     <button class="btn btn-sm btn-outline-secondary" onclick="selectVisibleMissingColumns(false)">取消检索结果</button>
@@ -1131,22 +1173,17 @@
                     <button class="btn btn-primary mt-2" onclick="editMissingPolicy('apply')">应用规则</button>
                     <button class="btn btn-outline-secondary mt-2" onclick="editMissingPolicy('preview','reset')">预览恢复默认规则</button>
                     <button class="btn btn-outline-secondary mt-2" onclick="editMissingPolicy('preview','native')">所选列保留文本标记，仅识别原生空值</button>
-                    <hr><h5>批量修正分析副本</h5>
-                    <p>使用上方选中的变量。每列按顺序追加规则；可撤销最后一步或清空本列步骤。不会修改上传文件。数值转换不会把日期解释成时间戳。</p>
-                    <select id="repairRule" class="form-select" onchange="repairPreview=null;toggleRepairParameters()">
-                        <option value="trim">去除文本首尾空白</option>
-                        <option value="numeric">严格转为数值（存在异常则阻止应用）</option>
-                        <option value="mapping">明确编码映射</option><option value="structural">标记结构性不适用</option><option value="date">按格式解析日期时间</option><option value="time">按格式解析纯时间</option><option value="undo">撤销所选列最后一步</option>
-                        <option value="reset">撤销所选列修正规则</option>
-                    </select>
-                    <div id="repairStructuralFields" hidden class="my-2"><label>不适用编码<input id="repairStructuralCode" class="form-control"></label><select id="repairStructuralType" class="form-select"><option value="text">文本编码</option><option value="number">数值编码</option></select><p>仅标记所选列中与编码完全一致的单元格。与普通缺失分别统计，保留原值，可撤销。当前模型尚不支持按单元格限制适用范围，含此标记的列不能参与MICE；不会自动删行或填补。</p></div><div id="repairMappingFields" hidden class="my-2"><label>原编码<input id="repairMapFrom" class="form-control"></label><select id="repairMapFromType" class="form-select"><option value="text">原编码为文本</option><option value="number">原编码为数值</option></select><label>新编码<input id="repairMapTo" class="form-control"></label><select id="repairMapToType" class="form-select"><option value="text">新编码为文本</option><option value="number">新编码为数值</option></select></div><div id="repairFormatFields" hidden><label>输入日期/时间的格式<input id="repairParameter" class="form-control" placeholder="例如 %Y-%m-%d 或 %H:%M" aria-label="清洗规则参数"></label></div><button class="btn btn-outline-primary mt-2" onclick="editDataRepair('preview')">预览修正</button>
-                    <button class="btn btn-primary mt-2" onclick="editDataRepair('apply')">应用已预览修正</button>
-                    <pre id="repairAudit" style="white-space:pre-wrap"></pre>
-                    <pre id="repairStatus" style="white-space:pre-wrap" aria-live="polite"></pre>
                     <pre id="missingPolicyStatus" style="white-space:pre-wrap" aria-live="polite"></pre>
-                </div></div>
-
-</div>
+                    <pre id="repairAudit" style="white-space:pre-wrap" hidden></pre>
+                </div>
+                <div id="wfLegacySave" hidden class="border-top pt-3 mt-3">
+                    <h6 class="mt-2">规则导入导出与版本历史</h6>
+                    <div class="d-flex flex-wrap gap-2 mb-2"><button class="btn btn-sm btn-outline-secondary" onclick="exportCleaningPlan()">导出已保存规则</button><label class="btn btn-sm btn-outline-secondary">导入规则并预览<input id="cleaningPlanFile" type="file" accept=".json" hidden onchange="previewCleaningPlan(this.files[0])"></label><button id="applyCleaningPlan" class="btn btn-sm btn-primary" disabled onclick="applyCleaningPlan()">应用已预览的导入规则</button></div>
+                    <details id="cleaningMappingEditor" hidden><summary>手动指定字段对应</summary><p class="small">逐列选择当前字段或跳过。对应到的字段规则会被替换，未对应字段保持原规则。</p><div id="cleaningMappingRows"></div><label><input id="cleaningMappingConfirm" type="checkbox">我已核对字段含义和单位</label><button class="btn btn-sm btn-outline-primary" onclick="previewMappedCleaningPlan()">预览指定的字段对应</button></details>
+                    <pre id="cleaningPlanStatus" role="status" style="white-space:pre-wrap"></pre>
+                    <details><summary>已保存的清洗版本</summary><button class="btn btn-sm btn-outline-secondary" onclick="loadCleaningHistory()">刷新版本列表</button><div id="cleaningHistory"></div></details>
+                </div>
+            </div>
             <div id="panel-missing" class="analysis-panel" style="display: none;">
                 <div class="card fade-in mb-4">
                     <div class="card-header d-flex justify-content-between align-items-center">
@@ -2292,6 +2329,7 @@
             document.querySelector(`.sidebar-nav a[data-panel="${panelId}"]`)?.classList.add('active');
             
             if (panelId === 'survival' && currentData) populateSurvival();
+            if (panelId === 'cleaning' && currentData && window.cleaningWorkflow) window.cleaningWorkflow.load();
             if (panelId === 'groupby' || panelId === 'tableone' || panelId === 'distdiag') {
                 updateGroupOptions();
             }
@@ -2498,6 +2536,7 @@
                             <option value="datetime" ${currentVariableTypes[header] === 'datetime' ? 'selected' : ''}>日期时间型</option>
                             <option value="boolean" ${currentVariableTypes[header] === 'boolean' ? 'selected' : ''}>布尔型</option>
                             <option value="text" ${!currentVariableTypes[header] || currentVariableTypes[header] === 'text' ? 'selected' : ''}>文本型</option>
+                            <option value="text_keep" ${currentVariableTypes[header] === 'text_keep' ? 'selected' : ''}>按文本保留（混合存储不再报错）</option>
                         </select>
                     </td>
                     <td>${countNonMissing(header)}</td>
@@ -2523,7 +2562,8 @@
                 'categorical': '分类',
                 'datetime': '日期时间',
                 'boolean': '布尔',
-                'text': '文本'
+                'text': '文本',
+                'text_keep': '按文本保留'
             };
             return labels[type] || '文本';
         }
@@ -2576,7 +2616,7 @@
             if(!file)return;
             try {
                 const parsed=JSON.parse(await file.text()),types=parsed.types||parsed;
-                const valid=['numeric_continuous','numeric_discrete','categorical','boolean','datetime','text'];
+                const valid=['numeric_continuous','numeric_discrete','categorical','boolean','datetime','text','text_keep'];
                 if(!types || Array.isArray(types) || typeof types!=='object')throw Error('无效类型字典');
                 const entries=Object.entries(types);
                 if(entries.some(([name,kind])=>!valid.includes(kind)))throw Error('字典含有无效类型，未应用');
@@ -2604,8 +2644,11 @@
         const originalMedstatFetch=window.fetch.bind(window);
         window.fetch=async function(resource, options) {
             const response=await originalMedstatFetch(resource,options);
-            if(typeof resource==='string' && resource.startsWith('/api/') && options?.method?.toUpperCase()==='POST') {
-                await refreshAnalysisState();
+            if(typeof resource==='string' && resource.startsWith('/api/')) {
+                if(options?.method?.toUpperCase()==='POST') {
+                    await refreshAnalysisState();
+                    if(typeof flagCleaningHelp==='function')flagCleaningHelp(resource,response);
+                }
             }
             return response;
         };
@@ -2687,11 +2730,12 @@
             if (!currentData) return;
             
             const headers = Object.keys(currentData[0] || {});
+            const analysisHeaders = headers.filter(h=>!(window.medstatExcluded&&window.medstatExcluded.has(h)));
             ['tableoneColumns','groupColumns'].forEach(id => {
                 const el = document.getElementById(id);
                 const previous = new Set(Array.from(el.selectedOptions, o => o.value));
                 const first = !el.options.length;
-                el.replaceChildren(...headers.map(h => new Option(h, h, false, first || previous.has(h))));
+                el.replaceChildren(...analysisHeaders.map(h => new Option(h, h, false, first || previous.has(h))));
             });
             const overrideTargets = document.getElementById('tableoneOverrideTargets');
             const selectedOverrides = new Set(Array.from(overrideTargets.selectedOptions, o => o.value));
@@ -3631,7 +3675,7 @@
         async function editDataRepair(action) {
             const status=document.getElementById('repairStatus');
             try {
-                const columns=Array.from(document.querySelectorAll('#missingPolicyColumns input:checked')).map(input=>input.value);
+                const columns=Array.from(document.querySelectorAll('#repairColumnChooser input:checked')).map(input=>input.value);
                 let rule=document.getElementById('repairRule').value;
                 const parameter=document.getElementById('repairParameter').value;
                 if(rule==='mapping'){const read=(id)=>{const value=document.getElementById(id).value;if(document.getElementById(id+'Type').value==='number'){if(!value.trim()||!Number.isFinite(Number(value)))throw new Error('编码必须是有效数值');return Number(value);}return value;};rule={kind:rule,pairs:[[read('repairMapFrom'),read('repairMapTo')]]};}
@@ -4781,5 +4825,6 @@
 <script src="/static/js/variable-search.js"></script>
 <script src="/static/js/workspace-resume.js"></script>
 <script src="/static/js/run-history.js"></script>
+<script src="/static/js/cleaning-workflow.js"></script>
 </body>
 </html>

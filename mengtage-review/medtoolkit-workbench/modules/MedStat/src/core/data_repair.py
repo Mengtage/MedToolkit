@@ -5,6 +5,9 @@ import numbers
 import json
 import pandas as pd
 
+from .analysis_data import ISSUE_PREFIX
+EXCEL_PENDING_RULES = ('excel_pending_missing', 'excel_pending_value')
+
 
 def _repair_step(frame, rules):
     result = frame.copy(deep=True)
@@ -12,8 +15,11 @@ def _repair_step(frame, rules):
     for column, rule in rules.items():
         spec = rule if isinstance(rule, dict) else {'kind': rule}
         rule = spec.get('kind')
-        if column not in result or rule not in ('trim', 'numeric', 'numeric_invalid_missing', 'mapping', 'date', 'time', 'structural'):
+        if column not in result or rule not in ('trim', 'numeric', 'numeric_invalid_missing', 'mapping', 'date', 'time', 'structural', *EXCEL_PENDING_RULES):
             raise ValueError('未知字段或修正规则')
+        if rule == 'excel_pending_value' and (type(spec.get('value')) not in (str, int, float, bool)
+                                              or (isinstance(spec.get('value'), float) and not np.isfinite(spec['value']))):
+            raise ValueError('请明确指定值（文本、数值或布尔），不能为空')
         if rule in ('date','time') and not isinstance(spec.get('format'),str):
             raise ValueError('请明确日期/时间格式')
         if rule == 'structural' and (type(spec.get('code')) not in (str,int,float) or (isinstance(spec.get('code'),str) and not spec['code'].strip())):
@@ -35,6 +41,9 @@ def _repair_step(frame, rules):
                     code=spec['code']
                     if (type(value)==type(code) or isinstance(value,numbers.Real) and isinstance(code,numbers.Real) and not isinstance(value,bool)) and value==code:
                         new='【结构性不适用】'+json.dumps(value,ensure_ascii=False,allow_nan=False)
+                elif rule in EXCEL_PENDING_RULES:
+                    if isinstance(value, str) and value.startswith(ISSUE_PREFIX):
+                        new = np.nan if rule == 'excel_pending_missing' else spec['value']
                 elif rule == 'trim':
                     if isinstance(value, str):
                         new = value.strip()

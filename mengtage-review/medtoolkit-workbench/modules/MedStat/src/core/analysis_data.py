@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 ISSUE_PREFIX = '【Excel待处理:'
+TEXT_KEEP = 'text_keep'  # Free text kept as-is: mixed storage is expected, not an error.
 
 
 class AnalysisTypeConflict(ValueError):
@@ -13,7 +14,7 @@ class AnalysisTypeConflict(ValueError):
         self.issues = issues
         names = '、'.join(issue['variable'] for issue in issues[:5])
         suffix = '等' if len(issues) > 5 else ''
-        super().__init__(f'{len(issues)}列存在混合类型（{names}{suffix}）；请确认编码或调整本次分析字段。未自动拆分类别。')
+        super().__init__(f'{len(issues)}列存在混合存储（{names}{suffix}）；请在数据字典确认类型（如按文本保留）或调整本次分析字段。未自动拆分类别。')
 
 
 def prepare_analysis(df, types):
@@ -39,6 +40,9 @@ def prepare_analysis(df, types):
                 raise ValueError(f'{col}：数值变量含非数值内容，请检查变量类型或源数据') from error
             if np.isinf(result[col].to_numpy()).any():
                 raise ValueError(f'{col}：含无穷值，请修正源数据')
+        elif kind == TEXT_KEEP:
+            result[col] = result[col].map(lambda v: v if pd.isna(v) else str(v))
+            continue
         else:
             def family(v):
                 if isinstance(v, (date, datetime, np.datetime64)): return '日期'

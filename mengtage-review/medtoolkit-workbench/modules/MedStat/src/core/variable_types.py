@@ -103,8 +103,8 @@ class VariableTypeDetector:
             新类型 ('numeric_continuous', 'numeric_discrete', 'categorical', 
                      'datetime', 'boolean', 'text')
         """
-        valid_types = ['numeric_continuous', 'numeric_discrete', 'categorical', 
-                      'datetime', 'boolean', 'text']
+        valid_types = ['numeric_continuous', 'numeric_discrete', 'categorical',
+                      'datetime', 'boolean', 'text', 'text_keep']
         if new_type not in valid_types:
             raise ValueError(f"无效的类型: {new_type}. 必须是: {valid_types}")
         
@@ -138,7 +138,8 @@ class VariableTypeDetector:
             'categorical': '分类',
             'datetime': '日期时间',
             'boolean': '布尔',
-            'text': '文本'
+            'text': '文本',
+            'text_keep': '按文本保留'
         }
         return labels.get(dtype, '未知')
     
