@@ -1672,6 +1672,7 @@
                                             <th>分组数量</th>
                                             <th>推荐统计量</th>
                                             <th>推荐检验方法</th>
+                                            <th>图表</th>
                                         </tr>
                                     </thead>
                                     <tbody></tbody>
@@ -3209,9 +3210,68 @@
         }
 
         function displayGroupbyResults(data) {
+            try { displayGroupbyResults_(data); }
+            catch (error) {
+                console.error(error);
+                alert('分组结果渲染出错（分析已完成，未丢失）：' + error.message);
+            }
+            document.getElementById('groupbyResults').style.display = 'block';
+        }
+
+        function renderGroupChart(chartData, container) {
+            const chartDiv = document.createElement('div');
+            chartDiv.className = 'card mb-4';
+            chartDiv.innerHTML = `
+                <div class="card-header">
+                    <h6></h6>
+                </div>
+                <div class="card-body">
+                    <div class="chart-container"></div>
+                </div>
+            `;
+            chartDiv.querySelector('h6').textContent = chartData.title;
+            container.appendChild(chartDiv);
+            Plotly.newPlot(chartDiv.querySelector('.chart-container'), chartData.data, chartData.layout);
+        }
+
+        function fetchGroupChart(variable, btn) {
+            const groupBy = document.getElementById('groupbySelect').value;
+            btn.disabled = true;
+            btn.textContent = '生成中…';
+            fetch('/api/group-chart', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ group_by: groupBy, variable })
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (!data.success) throw new Error(data.error || '生成失败');
+                renderGroupChart(data, document.getElementById('groupbyCharts'));
+                btn.outerHTML = '<span class="text-muted">已渲染</span>';
+            })
+            .catch(error => {
+                btn.disabled = false;
+                btn.textContent = '展开图表';
+                alert('图表生成失败：' + error.message);
+            });
+        }
+
+        function displayGroupbyResults_(data) {
             displayPanelNotes('groupby',data.data_notes);
+            const autoRendered = new Set((data.charts || []).map(c => c.variable));
+            const chartsDiv = document.getElementById('groupbyCharts');
             const methodsTableBody = document.getElementById('statisticalMethodsTable').querySelector('tbody');
             methodsTableBody.innerHTML = '';
+            if (data.charts_total > (data.charts || []).length) {
+                // Hundreds of Plotly charts at once exhaust the tab's memory (white screen); render the rest on demand.
+                const note = document.createElement('div');
+                note.className = 'alert alert-info';
+                note.textContent = `已自动渲染前 ${data.charts.length} 个图表（共 ${data.charts_total} 个）；其余可在下表点「展开图表」按需生成。`;
+                chartsDiv.innerHTML = '';
+                chartsDiv.appendChild(note);
+            } else {
+                chartsDiv.innerHTML = '';
+            }
             data.methods.forEach(row => {
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
@@ -3220,6 +3280,7 @@
                     <td>${row.group_count}</td>
                     <td>${row.statistic}</td>
                     <td>${row.method}${row.reason ? "（不可估计：各组需至少两个有效观测，未删除原分组）" : ""}</td>
+                    <td>${autoRendered.has(row.variable) ? '<span class="text-muted">已渲染</span>' : `<button type="button" class="btn btn-sm btn-outline-primary" data-lazy-chart="${encodeURIComponent(row.variable)}">展开图表</button>`}</td>
                 `;
                 methodsTableBody.appendChild(tr);
             });
@@ -3249,26 +3310,16 @@
                 statsTbody.appendChild(row);
             });
             
-            const chartsDiv = document.getElementById('groupbyCharts');
-            chartsDiv.innerHTML = '';
-            data.charts.forEach((chartData, index) => {
-                const chartDiv = document.createElement('div');
-                chartDiv.className = 'card mb-4';
-                chartDiv.innerHTML = `
-                    <div class="card-header">
-                        <h6></h6>
-                    </div>
-                    <div class="card-body">
-                        <div id="groupbyChart-${index}" class="chart-container"></div>
-                    </div>
-                `;
-                chartDiv.querySelector('h6').textContent=chartData.title;
-                chartsDiv.appendChild(chartDiv);
-                Plotly.newPlot(`groupbyChart-${index}`, chartData.data, chartData.layout);
+            (data.charts || []).forEach(chartData => {
+                try { renderGroupChart(chartData, chartsDiv); }
+                catch (error) { console.error('图表渲染失败', chartData.variable, error); }
             });
-            
-            document.getElementById('groupbyResults').style.display = 'block';
         }
+
+        document.getElementById('statisticalMethodsTable')?.addEventListener('click', event => {
+            const btn = event.target.closest('[data-lazy-chart]');
+            if (btn) fetchGroupChart(decodeURIComponent(btn.dataset.lazyChart), btn);
+        });
 
         function runCorrelationAnalysis() {
             const method = document.getElementById('corrMethod').value;

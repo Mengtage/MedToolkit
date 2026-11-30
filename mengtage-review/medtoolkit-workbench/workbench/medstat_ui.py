@@ -1,7 +1,6 @@
 """Authenticated local entry for the preserved MedStat UI and analysis routes."""
 import hmac
 import importlib.util
-import secrets
 import sys
 from pathlib import Path
 from .core import ROOT
@@ -17,7 +16,10 @@ def create_app(data_root, access_token):
     app = module.app
     app.template_folder = str(module_root / "templates")
     app.static_folder = str(module_root / "static")
-    app.secret_key = secrets.token_urlsafe(48)
+    # Derived from the access token so a restarted server still accepts the browser's cookie.
+    # A random key made every restart look like "no records"; the local token is the only owner credential.
+    import hashlib
+    app.secret_key = hmac.new(access_token.encode(), b'medstat-local-session', hashlib.sha256).hexdigest()
     data_root = Path(data_root).resolve()
     data_root.mkdir(parents=True, exist_ok=True)
     app.config.update(DATA_FOLDER=str(data_root), SESSION_COOKIE_NAME='medstat_local',

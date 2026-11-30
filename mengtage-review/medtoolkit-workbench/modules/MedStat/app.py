@@ -1876,6 +1876,61 @@ def generate_tableone():
         return analysis_error(e)
 
 
+GROUP_CHART_LIMIT = 20  # charts returned per request; the rest are rendered on demand via /api/group-chart
+
+
+def _group_box_chart(df, group_var, groups, var_name):
+    x_values, y_values = [], []
+    for g in groups:
+        group_vals = df[df[group_var] == g][var_name].dropna()
+        x_values.extend([str(g)] * len(group_vals))
+        y_values.extend(group_vals.tolist())
+    return {'title': f'{var_name} 按 {group_var} 分组', 'variable': var_name, 'chart_kind': 'box',
+            'data': [{'type': 'box', 'x': x_values, 'y': y_values, 'name': var_name}],
+            'layout': {'title': f'{var_name} 分布', 'xaxis': {'title': group_var}, 'yaxis': {'title': var_name}}}
+
+
+def _group_bar_chart(result, group_var, groups, var_name):
+    chart_data = {'title': f'{var_name} 按 {group_var} 分组', 'variable': var_name, 'chart_kind': 'bar', 'data': [],
+                  'layout': {'title': f'{var_name} 分布', 'barmode': 'group',
+                             'xaxis': {'title': group_var}, 'yaxis': {'title': '计数'}}}
+    all_levels = set()
+    for g in groups:
+        group_key = str(g)
+        if group_key in result['groups']:
+            all_levels.update(result['groups'][group_key].keys())
+    for level in sorted(all_levels, key=str):
+        y = []
+        for g in groups:
+            group_key = str(g)
+            y.append(result['groups'][group_key][level]['n'] if group_key in result['groups'] and level in result['groups'][group_key] else 0)
+        chart_data['data'].append({'type': 'bar', 'x': [str(g) for g in groups], 'y': y, 'name': str(level)})
+    return chart_data
+
+
+@app.route('/api/group-chart', methods=['POST'])
+def group_chart():
+    """One group-analysis chart on demand (the full run returns at most GROUP_CHART_LIMIT)."""
+    try:
+        sid = session.get('id')
+        if not sid: raise ValueError('没有上传数据')
+        body = request.get_json(silent=True) or {}
+        group_var, var = body.get('group_by'), body.get('variable')
+        if not group_var or not var: raise ValueError('没有指定分组变量或分析变量')
+        df, var_types = load_analysis_data(sid, [var, group_var])
+        groups = list(df[group_var].dropna().unique())
+        if len(groups) < 2: raise ValueError('分组变量不足两个组')
+        var_type = var_types.get(var)
+        if var_type in ('numeric_continuous', 'numeric_discrete'):
+            return jsonify(success=True, **_group_box_chart(df, group_var, groups, var))
+        if var_type in ('categorical', 'boolean'):
+            result = GroupAnalyzer(df, var_types, group_var).analyze_categorical(var)
+            return jsonify(success=True, **_group_bar_chart(result, group_var, groups, var))
+        raise ValueError('该变量类型不支持分组图表')
+    except Exception as error:
+        return analysis_error(error)
+
+
 @app.route('/api/group-analysis', methods=['POST'])
 def group_analysis():
     """分组分析"""
@@ -1913,6 +1968,8 @@ def group_analysis():
         stats_headers.append('方法')
         stats_rows = []
         charts = []
+        charts_total = 0
+        diag = DistributionDiagnostics(df, var_types)
         
         for result in results:
             var_name = result['variable']
@@ -1920,7 +1977,6 @@ def group_analysis():
             # 确定分布和统计方法
             if result['type'] == 'numeric':
                 # 使用分布诊断结果
-                diag = DistributionDiagnostics(df, var_types)
                 diag_result = diag.test_normality(var_name)
                 distribution = diag_result.get('primary', {}).get('interpretation', '不可估计')
                 comparison = request_data.get('numeric_method', 'mean')
@@ -1959,34 +2015,9 @@ def group_analysis():
                 row_data.append(method)
                 stats_rows.append(row_data)
                 
-                # 添加图表数据
-                chart_data = {
-                    'title': f'{var_name} 按 {group_var} 分组',
-                    'data': [],
-                    'layout': {
-                        'title': f'{var_name} 分布',
-                        'xaxis': {'title': group_var},
-                        'yaxis': {'title': var_name}
-                    }
-                }
-                
-                x_values = []
-                y_values = []
-                for g in groups:
-                    group_key = str(g)
-                    if group_key in result['groups']:
-                        group_vals = df[df[group_var] == g][var_name].dropna()
-                        x_values.extend([str(g)] * len(group_vals))
-                        y_values.extend(group_vals.tolist())
-                
-                chart_data['data'].append({
-                    'type': 'box',
-                    'x': x_values,
-                    'y': y_values,
-                    'name': var_name
-                })
-                
-                charts.append(chart_data)
+                charts_total += 1
+                if len(charts) < GROUP_CHART_LIMIT:
+                    charts.append(_group_box_chart(df, group_var, groups, var_name))
                 
             else:
                 # 分类变量
@@ -2019,50 +2050,16 @@ def group_analysis():
                 row_data.append(result.get('tests', {}).get('selected_method', {}).get('method', '不可估计'))
                 stats_rows.append(row_data)
                 
-                # 添加条形图
-                chart_data = {
-                    'title': f'{var_name} 按 {group_var} 分组',
-                    'data': [],
-                    'layout': {
-                        'title': f'{var_name} 分布',
-                        'barmode': 'group',
-                        'xaxis': {'title': group_var},
-                        'yaxis': {'title': '计数'}
-                    }
-                }
-                
-                # 获取所有分类级别
-                all_levels = set()
-                for g in groups:
-                    group_key = str(g)
-                    if group_key in result['groups']:
-                        all_levels.update(result['groups'][group_key].keys())
-                all_levels = sorted(all_levels, key=str)
-                
-                for level in all_levels:
-                    x = [str(g) for g in groups]
-                    y = []
-                    for g in groups:
-                        group_key = str(g)
-                        if group_key in result['groups'] and level in result['groups'][group_key]:
-                            y.append(result['groups'][group_key][level]['n'])
-                        else:
-                            y.append(0)
-                    
-                    chart_data['data'].append({
-                        'type': 'bar',
-                        'x': x,
-                        'y': y,
-                        'name': str(level)
-                    })
-                
-                charts.append(chart_data)
+                charts_total += 1
+                if len(charts) < GROUP_CHART_LIMIT:
+                    charts.append(_group_bar_chart(result, group_var, groups, var_name))
         
         group_result = {
             'methods': methods,
             'stats_headers': stats_headers,
             'stats_rows': stats_rows,
             'charts': charts,
+            'charts_total': charts_total,
             'group_var': group_var,
             'analysis_results': results
         }
@@ -2075,6 +2072,7 @@ def group_analysis():
             'stats_headers': stats_headers,
             'stats_rows': stats_rows,
             'charts': charts,
+            'charts_total': charts_total,
             'group_var': group_var,
             'analysis_results': results
         })
