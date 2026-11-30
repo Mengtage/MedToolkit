@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# Generate legacy XLS fixtures for importer regression
+xlwt>=1.3

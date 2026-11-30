@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+runtime/
+.env
+*.log
+runtime-*/
+*.sqlite
+*.sqlite-*
+*.bundle
+*.zip
+.env.*
+
+.browser-tools/
+
+.office-tools/
+
+# Generated validation outputs and private diagnostic profiles stay local.
+/reports/

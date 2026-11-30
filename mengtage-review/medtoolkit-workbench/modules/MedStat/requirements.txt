@@ -1,0 +1,13 @@
+flask
+pandas
+numpy
+scipy
+scikit-learn
+openpyxl
+werkzeug
+
+# Original MedStat UI and dataset import
+flask>=3.1
+openpyxl>=3.1
+xlrd>=2.0
+pyreadstat>=1.3
